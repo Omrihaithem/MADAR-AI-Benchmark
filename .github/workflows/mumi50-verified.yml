@@ -1,0 +1,39 @@
+name: MUMI 5.0 corrected rendering three-reader verification
+on:
+  push:
+    branches: ['lab/mumi50-render-verified-20261203']
+    paths: ['.github/workflows/mumi50-verified.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  public-cpu:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Obtain pinned CPU engine and public SDK
+        run: |
+          curl -fL --retry 2 https://github.com/ggml-org/llama.cpp/releases/download/b11928/llama-b11928-bin-ubuntu-x64.tar.gz -o "$RUNNER_TEMP/llama.tgz"
+          echo "c4fdc4b9913c3fc7b0ede9ed1970a43271aff7366889444797e05472f7c365da  $RUNNER_TEMP/llama.tgz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/llama"
+          tar xzf "$RUNNER_TEMP/llama.tgz" -C "$RUNNER_TEMP/llama"
+          git clone --no-checkout https://github.com/OpenBMB/MiniCPM-OCR.git "$RUNNER_TEMP/ocr"
+          git -C "$RUNNER_TEMP/ocr" checkout 18811fb6578628aaf95ca2c4894c49fb09907689
+          python -m pip install Pillow matplotlib -r "$RUNNER_TEMP/ocr/scripts/minicpm-ocr-jev/sdk/requirements-score.txt"
+      - name: Select same public HWE sample
+        run: |
+          curl -fL --retry 2 --max-time 180 'https://huggingface.co/datasets/wanderkid/UniMER_Dataset/resolve/42a63d973b664ec993a6f0a067d70a02256ebfd5/UniMER-test.zip' -o "$RUNNER_TEMP/hwe.zip"
+          python official_hwe.py "$RUNNER_TEMP/hwe.zip" "$RUNNER_TEMP/hwe"
+      - name: Run Uni-MuMER and Jev (public images only)
+        run: |
+          SERVER=$(find "$RUNNER_TEMP/llama" -name llama-server -type f | head -1)
+          test -n "$SERVER"
+          export LD_LIBRARY_PATH="$(dirname "$SERVER"):${LD_LIBRARY_PATH:-}"
+          python -u mumi50_verify3.py "$RUNNER_TEMP/hwe" "$SERVER" "$RUNNER_TEMP/ocr/scripts/minicpm-ocr-jev"
