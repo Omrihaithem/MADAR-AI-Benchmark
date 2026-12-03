@@ -1,0 +1,125 @@
+name: MADAR independent mathematical recognition benchmark
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/benchmark.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: synthetic-math-benchmark
+  cancel-in-progress: true
+jobs:
+  cpu-smoke:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CUDA_VISIBLE_DEVICES: ''
+      HF_HUB_DISABLE_TELEMETRY: '1'
+      TOKENIZERS_PARALLELISM: 'false'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - name: Install public source and CPU dependencies
+        run: |
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.6.0 torchvision==0.21.0
+          git clone --no-checkout https://github.com/opendatalab/UniMERNet.git "$RUNNER_TEMP/unimernet"
+          git -C "$RUNNER_TEMP/unimernet" checkout 5a2c80d96b1d2dba447ff18d873e5fb73ba03c35
+          python -m pip install -e "$RUNNER_TEMP/unimernet" 'numpy<2' 'transformers==4.42.4' 'huggingface_hub<1'
+      - name: Download and verify public model
+        run: |
+          python - <<'PY'
+          import hashlib, os
+          from pathlib import Path
+          from huggingface_hub import snapshot_download
+          p=Path(os.environ['RUNNER_TEMP'])/'unimernet'/'models'/'unimernet_tiny'
+          snapshot_download(repo_id='wanderkid/unimernet_tiny', revision='3f09ac4b1cd583be47ea20a7d7daef839473028a', local_dir=str(p), allow_patterns=['config.json','preprocessor_config.json','tokenizer.json','tokenizer_config.json','unimernet_tiny.pth'])
+          h=hashlib.sha256()
+          with (p/'unimernet_tiny.pth').open('rb') as f:
+              for b in iter(lambda:f.read(1048576),b''): h.update(b)
+          assert h.hexdigest()=='6f7608624e2d7549c7f0f05fcfbe073ae521328cf70f1d46374d96f9881d7371'
+          PY
+      - name: Create synthetic images and independent reference labels
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          import matplotlib
+          matplotlib.use('Agg')
+          from matplotlib import mathtext
+          p=Path(os.environ['RUNNER_TEMP'])/'synthetic'; p.mkdir()
+          formulas=['7','0','3^{12}',r'2^4\times5^4',r'\frac{a+b}{3}',r'\sqrt{17}+2','4x-3=9',r'\left(5^2-1\right)^3']
+          labels={}
+          for i,f in enumerate(formulas):
+              key=f'q{i+1}'
+              mathtext.math_to_image('$'+f+'$',str(p/(key+'.png')),dpi=180,format='png',color='black')
+              labels[key]=f
+          (p/'truth.json').write_text(json.dumps(labels))
+          PY
+      - name: Inference (no reference labels passed to model)
+        env:
+          HF_HUB_OFFLINE: '1'
+          TRANSFORMERS_OFFLINE: '1'
+          TORCH_FORCE_WEIGHTS_ONLY_LOAD: '1'
+        run: |
+          cd "$RUNNER_TEMP/unimernet"
+          cat > madar_smoke.py <<'PY'
+          import argparse,json,os,time
+          from pathlib import Path
+          import torch
+          from PIL import Image
+          from unimernet.common.config import Config
+          import unimernet.tasks as tasks
+          from unimernet.processors import load_processor
+          p=Path(os.environ['RUNNER_TEMP'])/'synthetic'
+          import yaml
+          cfgdata=yaml.safe_load(Path('configs/demo.yaml').read_text())
+          cfgdata['model']['model_config']['model_name']='./models/unimernet_tiny'
+          cfgdata['model']['pretrained']='./models/unimernet_tiny/unimernet_tiny.pth'
+          cfgdata['model']['tokenizer_config']['path']='./models/unimernet_tiny'
+          cfgdata['run'].update(device='cpu',distributed=False,world_size=1,batch_size_eval=1,batch_size_train=1,num_workers=0)
+          Path('madar-demo.yaml').write_text(yaml.safe_dump(cfgdata))
+          torch.set_num_threads(min(4,os.cpu_count() or 1))
+          cfg=Config(argparse.Namespace(cfg_path='madar-demo.yaml',options=None))
+          model=tasks.setup_task(cfg).build_model(cfg).to('cpu').eval()
+          proc=load_processor('formula_image_eval',cfg.config.datasets.formula_rec_eval.vis_processor.eval)
+          results={}
+          for image in sorted(p.glob('q*.png')):
+              t=time.monotonic()
+              try:
+                  with Image.open(image) as im, torch.inference_mode():
+                      pred=model.generate({'image':proc(im.convert('RGB')).unsqueeze(0)})['pred_str'][0]
+                  if not isinstance(pred,str) or not pred.strip(): raise ValueError('empty prediction')
+                  results[image.stem]={'prediction':pred,'status':'candidate'}
+              except Exception as e:
+                  results[image.stem]={'status':'abstain','errorType':type(e).__name__}
+              results[image.stem]['elapsedMs']=round((time.monotonic()-t)*1000)
+          (p/'predictions.json').write_text(json.dumps(results))
+          PY
+          /usr/bin/time -v python madar_smoke.py
+      - name: Report synthetic metrics (no artifacts or caches)
+        run: |
+          python - <<'PY'
+          import json,os,re
+          from pathlib import Path
+          p=Path(os.environ['RUNNER_TEMP'])/'synthetic'
+          truth=json.loads((p/'truth.json').read_text())
+          preds=json.loads((p/'predictions.json').read_text())
+          assert set(truth)==set(preds)
+          def norm(s):
+              s=re.sub(r'\\(?:left|right)(?![A-Za-z])','',s)
+              s=re.sub(r'\\cdot(?![A-Za-z])',lambda _:r'\times',s)
+              s=re.sub(r'\s+','',s)
+              return re.sub(r'([_^])\{([0-9A-Za-z])\}',r'\1\2',s)
+          counts=dict(correct=0,wrong=0,abstain=0)
+          for k,t in truth.items():
+              r=preds[k]
+              status='abstain' if r['status']=='abstain' else 'correct' if norm(r['prediction'])==norm(t) else 'wrong'
+              counts[status]+=1
+              print(json.dumps(dict(id=k,truth=t,result=status,**r)))
+          print(json.dumps({'scope':'synthetic printed images only','counts':counts,'coverage':(counts['correct']+counts['wrong'])/len(truth),'automaticGradingAllowed':False}))
+          assert counts['correct']+counts['wrong']>0, 'No inference candidates'
+          PY
