@@ -1,0 +1,46 @@
+name: MADAR hybrid reader independent public test
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/hybrid.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  hybrid:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      OPENBLAS_NUM_THREADS: '2'
+      OMP_NUM_THREADS: '2'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install numpy==2.3.5 opencv-python-headless==4.13.0.92 scikit-learn==1.8.0 Pillow==12.3.0
+      - name: Route and abstention contracts
+        run: |
+          python - <<'PY'
+          from hybrid_reader import route
+          from PIL import Image
+          a=Image.new('RGB',(40,40),'white')
+          class Fake:
+              def read(self,image,kind):
+                  assert kind=='digit'
+                  return {'status':'candidate','prediction':'7','reading':'uncertain','score':None,'publishAllowed':False}
+          f=Fake()
+          assert route(f,a,'digit')['prediction']=='7'
+          assert route(f,a,'unknown')['status']=='abstain'
+          assert route(f,a,'formula')['status']=='abstain'
+          assert route(f,a,'formula',lambda im:[{'status':'candidate','prediction':'x^2'}]*3)['reading']=='uncertain'
+          assert route(f,a,'formula',lambda im:[{'status':'candidate','prediction':s} for s in ['x^2','x^2','x^3']])['status']=='abstain'
+          assert route(f,a,'formula',lambda im:[{'status':'candidate','prediction':'_0'}]*3)['status']=='abstain'
+          assert route(f,a,'formula',lambda im:[{'status':'candidate','prediction':'x^2'}]*3)['score'] is None
+          print('7 route assertions passed')
+          PY
+      - name: Evaluate held-out glyphs and composed powers
+        run: /usr/bin/time -v python hybrid_reader.py
