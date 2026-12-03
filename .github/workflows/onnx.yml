@@ -1,0 +1,68 @@
+name: MADAR ONNX verified-weight CPU experiment
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/onnx.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: onnx-math-benchmark
+  cancel-in-progress: true
+jobs:
+  cpu-smoke:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CUDA_VISIBLE_DEVICES: ''
+      HF_HUB_DISABLE_TELEMETRY: '1'
+      TOKENIZERS_PARALLELISM: 'false'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - name: Install public source and CPU dependencies
+        run: |
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.6.0 torchvision==0.21.0
+          git clone --no-checkout https://github.com/opendatalab/UniMERNet.git "$RUNNER_TEMP/unimernet"
+          git -C "$RUNNER_TEMP/unimernet" checkout 5a2c80d96b1d2dba447ff18d873e5fb73ba03c35
+          python -m pip install -e "$RUNNER_TEMP/unimernet" 'numpy<2' 'transformers==4.42.4' 'huggingface_hub<1' 'scikit-learn==1.6.1' 'onnx==1.17.0' 'onnxruntime==1.22.1'
+      - name: Download and verify public model
+        run: |
+          python - <<'PY'
+          import hashlib, os
+          from pathlib import Path
+          from huggingface_hub import snapshot_download
+          p=Path(os.environ['RUNNER_TEMP'])/'unimernet'/'models'/'unimernet_tiny'
+          snapshot_download(repo_id='wanderkid/unimernet_tiny', revision='3f09ac4b1cd583be47ea20a7d7daef839473028a', local_dir=str(p), allow_patterns=['config.json','preprocessor_config.json','tokenizer.json','tokenizer_config.json','unimernet_tiny.pth'])
+          h=hashlib.sha256()
+          with (p/'unimernet_tiny.pth').open('rb') as f:
+              for b in iter(lambda:f.read(1048576),b''): h.update(b)
+          assert h.hexdigest()=='6f7608624e2d7549c7f0f05fcfbe073ae521328cf70f1d46374d96f9881d7371'
+          PY
+      - name: Prepare pinned public exporter
+        run: |
+          git clone --no-checkout https://github.com/torvexlabs/unimernet-onnx.git "$RUNNER_TEMP/onnx"
+          git -C "$RUNNER_TEMP/onnx" checkout 6596339e7c22f52d6407e699396cc670d1779e54
+          mkdir -p "$RUNNER_TEMP/onnx/models/unimernet_tiny"
+          cp -a "$RUNNER_TEMP/unimernet/models/unimernet_tiny/." "$RUNNER_TEMP/onnx/models/unimernet_tiny/"
+      - name: Generate identical benchmark inputs
+        run: python adaptive_benchmark.py generate "$RUNNER_TEMP/adaptive"
+      - name: Convert verified official weights to ONNX
+        env:
+          HF_HUB_OFFLINE: '1'
+          TRANSFORMERS_OFFLINE: '1'
+          TORCH_FORCE_WEIGHTS_ONLY_LOAD: '1'
+        run: python onnx_benchmark.py export "$RUNNER_TEMP/adaptive" --runtime "$RUNNER_TEMP/onnx"
+      - name: Measure isolated ONNX inference
+        env:
+          HF_HUB_OFFLINE: '1'
+          TRANSFORMERS_OFFLINE: '1'
+        run: /usr/bin/time -v python onnx_benchmark.py infer "$RUNNER_TEMP/adaptive" --runtime "$RUNNER_TEMP/onnx"
+      - name: Evaluate without changing reference metric
+        run: python onnx_benchmark.py evaluate "$RUNNER_TEMP/adaptive"
