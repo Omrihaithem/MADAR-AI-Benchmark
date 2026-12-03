@@ -1,4 +1,4 @@
-name: MUMI 5.0 public GGUF comparison
+name: MUMI 5.0 public Jev retry with verified Uni-MuMER outputs
 on:
   push:
     branches: ['lab/mumi50-public-20261203']
@@ -20,8 +20,8 @@ jobs:
           python-version: '3.12'
       - name: Obtain pinned CPU engine and public SDK
         run: |
-          curl -fL --retry 2 https://github.com/ggml-org/llama.cpp/releases/download/b11901/llama-b11901-bin-ubuntu-x64.tar.gz -o "$RUNNER_TEMP/llama.tgz"
-          echo "7c15e703cf4589e90371b51de0ed6ff1107df63b5f86e8d3c396019388be1fa8  $RUNNER_TEMP/llama.tgz" | sha256sum -c -
+          curl -fL --retry 2 https://github.com/ggml-org/llama.cpp/releases/download/b11928/llama-b11928-bin-ubuntu-x64.tar.gz -o "$RUNNER_TEMP/llama.tgz"
+          echo "c4fdc4b9913c3fc7b0ede9ed1970a43271aff7366889444797e05472f7c365da  $RUNNER_TEMP/llama.tgz" | sha256sum -c -
           mkdir "$RUNNER_TEMP/llama"
           tar xzf "$RUNNER_TEMP/llama.tgz" -C "$RUNNER_TEMP/llama"
           git clone --no-checkout https://github.com/OpenBMB/MiniCPM-OCR.git "$RUNNER_TEMP/ocr"
@@ -36,4 +36,4 @@ jobs:
           SERVER=$(find "$RUNNER_TEMP/llama" -name llama-server -type f | head -1)
           test -n "$SERVER"
           export LD_LIBRARY_PATH="$(dirname "$SERVER"):${LD_LIBRARY_PATH:-}"
-          python -u mumi50_smoke.py "$RUNNER_TEMP/hwe" "$SERVER" "$RUNNER_TEMP/ocr/scripts/minicpm-ocr-jev"
+          python -u mumi50_jev_retry.py "$RUNNER_TEMP/hwe" "$SERVER" "$RUNNER_TEMP/ocr/scripts/minicpm-ocr-jev"
