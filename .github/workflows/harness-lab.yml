@@ -1,0 +1,17 @@
+name: MADAR Harness offline contract
+on:
+  push:
+    branches: [lab/deepseek-harness]
+    paths: ['harness_lab.py', 'adaptive_benchmark.py', '.github/workflows/harness-lab.yml']
+permissions:
+  contents: read
+jobs:
+  contract:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 harness_lab.py selftest
