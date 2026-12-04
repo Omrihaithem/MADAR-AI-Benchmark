@@ -1,0 +1,33 @@
+name: MUMI 7.0 Qwen whole public note
+on:
+  push:
+    branches: ['lab/mumi70-page-public-20261204']
+    paths: ['.github/workflows/mumi70-public.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  public-cpu:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verified CPU runtime
+        run: |
+          curl -fL --retry 2 --max-time 120 https://github.com/ggml-org/llama.cpp/releases/download/b11928/llama-b11928-bin-ubuntu-x64.tar.gz -o "$RUNNER_TEMP/llama.tgz"
+          echo "c4fdc4b9913c3fc7b0ede9ed1970a43271aff7366889444797e05472f7c365da  $RUNNER_TEMP/llama.tgz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/llama"
+          tar xzf "$RUNNER_TEMP/llama.tgz" -C "$RUNNER_TEMP/llama"
+          python -m pip install Pillow
+      - name: Full public note inference, no private data
+        run: |
+          SERVER=$(find "$RUNNER_TEMP/llama" -name llama-server -type f | head -1)
+          test -n "$SERVER"
+          export LD_LIBRARY_PATH="$(dirname "$SERVER"):${LD_LIBRARY_PATH:-}"
+          python -u mumi70_public.py "$RUNNER_TEMP/mumi70" "$SERVER"
