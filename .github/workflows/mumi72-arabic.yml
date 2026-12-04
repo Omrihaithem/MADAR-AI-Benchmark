@@ -1,0 +1,37 @@
+name: MUMI 7.2 public Arabic handwriting comparison
+on:
+  push:
+    branches: ['lab/mumi72-arabic-comparison-20261204']
+    paths: ['.github/workflows/mumi72-arabic.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  cpu:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [nuqta-small, nuqta-large, qwen, minicpm]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify CPU runtime
+        run: |
+          curl -fsSL --retry 2 --max-time 120 https://github.com/ggml-org/llama.cpp/releases/download/b11928/llama-b11928-bin-ubuntu-x64.tar.gz -o "$RUNNER_TEMP/llama.tgz"
+          echo "c4fdc4b9913c3fc7b0ede9ed1970a43271aff7366889444797e05472f7c365da  $RUNNER_TEMP/llama.tgz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/llama"
+          tar xzf "$RUNNER_TEMP/llama.tgz" -C "$RUNNER_TEMP/llama"
+          python -m pip install Pillow
+      - name: Public handwritten lines only
+        run: |
+          SERVER=$(find "$RUNNER_TEMP/llama" -name llama-server -type f | head -1)
+          test -n "$SERVER"
+          export LD_LIBRARY_PATH="$(dirname "$SERVER"):${LD_LIBRARY_PATH:-}"
+          python -u mumi72_arabic.py "$RUNNER_TEMP/mumi72" "$SERVER" ${{ matrix.model }}
