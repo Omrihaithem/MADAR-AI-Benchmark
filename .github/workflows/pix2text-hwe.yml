@@ -1,0 +1,49 @@
+name: Pix2Text authentic HWE comparison
+on:
+  push:
+    branches: [lab/pix2text-mfr-validation]
+    paths: ['.github/workflows/pix2text-hwe.yml']
+permissions:
+  contents: read
+jobs:
+  validate:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CUDA_VISIBLE_DEVICES: ''
+      HF_HUB_DISABLE_TELEMETRY: '1'
+      TOKENIZERS_PARALLELISM: 'false'
+      OMP_NUM_THREADS: '2'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m pip install 'transformers==4.46.3' 'optimum[onnxruntime]==1.23.3' 'numpy<2' pillow 'onnxruntime==1.20.1'
+      - name: Same official HWE sample as prior UniMERNet test
+        run: |
+          curl -fL --retry 2 --max-time 180 'https://huggingface.co/datasets/wanderkid/UniMER_Dataset/resolve/42a63d973b664ec993a6f0a067d70a02256ebfd5/UniMER-test.zip' -o "$RUNNER_TEMP/hwe.zip"
+          python official_hwe.py "$RUNNER_TEMP/hwe.zip" "$RUNNER_TEMP/hwe"
+      - run: /usr/bin/time -v python pix2text_benchmark.py infer "$RUNNER_TEMP/hwe"
+      - name: Evaluate identical held-out sample manifest
+        run: |
+          python - <<'PY'
+          import os,json
+          from pathlib import Path
+          from adaptive_benchmark import norm
+          p=Path(os.environ['RUNNER_TEMP'])/'hwe'
+          truth=json.loads((p/'truth.json').read_text())
+          out=json.loads((p/'pix2text-predictions.json').read_text())
+          assert len(truth)==24 and set(truth)==set(out)
+          counts={'correct':0,'wrong':0,'abstain':0}
+          for k,r in truth.items():
+              row=out[k]
+              result='abstain' if row['status']=='abstain' else 'correct' if norm(row['prediction'])==norm(r['label']) else 'wrong'
+              counts[result]+=1
+              print('HWE_RESULT',json.dumps({'id':k,'label':r['label'],**row,'result':result}))
+          print('HWE_PIX2TEXT_METRICS',json.dumps(counts))
+          PY
